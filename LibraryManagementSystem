@@ -1,0 +1,717 @@
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.io.*;
+import java.security.SecureRandom;
+import java.security.spec.KeySpec;
+import java.util.*;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+
+/*
+ * Library Management System
+ * Java 8+
+ *
+ * Default admin login:
+ * Username: Vishal
+ * Password: @Vishal28
+ *
+ * Fine policy: Rs. 5 per day after the 14-day loan period.
+ * Fine payment in this demo is recorded locally; it does not process real money.
+ */
+public class LibraryManagementSystem extends JFrame {
+    private static final String DATA_FILE = "library_data.dat";
+    private static final double FINE_PER_DAY = 5.0;
+    private static final int LOAN_DAYS = 14;
+
+    private ArrayList<Book> books = new ArrayList<Book>();
+    private ArrayList<Student> students = new ArrayList<Student>();
+    private ArrayList<Loan> loans = new ArrayList<Loan>();
+    private ArrayList<String> activity = new ArrayList<String>();
+
+    private Student loggedInStudent;
+    private boolean adminLoggedIn = false;
+    private final CardLayout cardLayout = new CardLayout();
+    private final JPanel root = new JPanel(cardLayout);
+
+    static class Book implements Serializable {
+        private static final long serialVersionUID = 1L;
+        int id, stock;
+        String title, author, location;
+        Book(int id, String title, String author, int stock, String location) {
+            this.id = id; this.title = title; this.author = author;
+            this.stock = stock; this.location = location;
+        }
+    }
+
+    static class Student implements Serializable {
+        private static final long serialVersionUID = 1L;
+        String username, fullName, passwordHash, salt;
+        Student(String username, String fullName, String passwordHash, String salt) {
+            this.username = username; this.fullName = fullName;
+            this.passwordHash = passwordHash; this.salt = salt;
+        }
+    }
+
+    static class Loan implements Serializable {
+        private static final long serialVersionUID = 1L;
+        int bookId;
+        String username;
+        LocalDate issueDate, dueDate, returnDate;
+        double finePaid;
+        Loan(int bookId, String username) {
+            this.bookId = bookId; this.username = username;
+            issueDate = LocalDate.now(); dueDate = issueDate.plusDays(LOAN_DAYS);
+            finePaid = 0;
+        }
+    }
+
+    public LibraryManagementSystem() {
+        loadData();
+        seedBooksIfEmpty();
+        setTitle("Library Management System");
+        setSize(980, 650);
+        setMinimumSize(new Dimension(820, 560));
+        setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        setLocationRelativeTo(null);
+        root.add(createLoginPanel(), "login");
+        setContentPane(root);
+        addWindowListener(new java.awt.event.WindowAdapter() {
+            public void windowClosing(java.awt.event.WindowEvent e) {
+                saveData();
+                dispose();
+                System.exit(0);
+            }
+        });
+        showCard("login");
+        setVisible(true);
+    }
+
+    private void seedBooksIfEmpty() {
+        if (books.isEmpty()) {
+            books.add(new Book(101, "Java: The Complete Reference", "Herbert Schildt", 4, "Floor 1, Shelf A-1"));
+            books.add(new Book(102, "Effective Java", "Joshua Bloch", 3, "Floor 1, Shelf A-2"));
+            books.add(new Book(103, "Clean Code", "Robert C. Martin", 2, "Floor 1, Shelf B-1"));
+            books.add(new Book(104, "Introduction to Algorithms", "Cormen et al.", 2, "Floor 2, Shelf C-1"));
+            books.add(new Book(105, "Database System Concepts", "Silberschatz et al.", 3, "Floor 2, Shelf C-2"));
+            saveData();
+        }
+    }
+
+    private JPanel createLoginPanel() {
+        JPanel outer = new JPanel(new GridBagLayout());
+        outer.setBackground(new Color(239, 244, 250));
+        JPanel box = new JPanel();
+        box.setPreferredSize(new Dimension(440, 440));
+        box.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(205, 215, 230)),
+                BorderFactory.createEmptyBorder(24, 30, 24, 30)));
+        box.setBackground(Color.WHITE);
+        box.setLayout(new BoxLayout(box, BoxLayout.Y_AXIS));
+
+        JLabel title = new JLabel("LIBRARY MANAGEMENT");
+        title.setFont(new Font("Arial", Font.BOLD, 23));
+        title.setAlignmentX(Component.CENTER_ALIGNMENT);
+        JLabel subtitle = new JLabel("Sign in or create a student account");
+        subtitle.setForeground(Color.DARK_GRAY);
+        subtitle.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JTextField username = new JTextField();
+        JPasswordField password = new JPasswordField();
+        styleField(username); styleField(password);
+
+        box.add(title); box.add(Box.createVerticalStrut(8));
+        box.add(subtitle); box.add(Box.createVerticalStrut(24));
+        box.add(new JLabel("Username")); box.add(Box.createVerticalStrut(5));
+        box.add(username); box.add(Box.createVerticalStrut(12));
+        box.add(new JLabel("Password")); box.add(Box.createVerticalStrut(5));
+        box.add(password); box.add(Box.createVerticalStrut(18));
+
+        JButton login = new JButton("Login");
+        JButton register = new JButton("Create Student Account");
+        JButton adminInfo = new JButton("Admin Login Details");
+        styleButton(login); styleButton(register); styleButton(adminInfo);
+        login.setAlignmentX(Component.CENTER_ALIGNMENT);
+        register.setAlignmentX(Component.CENTER_ALIGNMENT);
+        adminInfo.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        login.addActionListener(e -> {
+            String u = username.getText().trim();
+            char[] p = password.getPassword();
+            if (u.equals("Vishal") && new String(p).equals("@Vishal28")) {
+                adminLoggedIn = true;
+                loggedInStudent = null;
+                password.setText("");
+                showAdminDashboard();
+            } else {
+                Student s = findStudent(u);
+                if (s != null && verifyPassword(p, s.salt, s.passwordHash)) {
+                    loggedInStudent = s;
+                    adminLoggedIn = false;
+                    password.setText("");
+                    showStudentDashboard();
+                } else {
+                    JOptionPane.showMessageDialog(this, "Invalid username or password.",
+                            "Login failed", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+            Arrays.fill(p, '\0');
+        });
+
+        password.addActionListener(e -> login.doClick());
+        register.addActionListener(e -> showRegistrationDialog());
+        adminInfo.addActionListener(e -> JOptionPane.showMessageDialog(this,
+                "Default administrator account\n\nUsername: admin\nPassword: Admin@123\n\n" +
+                        "Change these credentials in the source code before using this for a real library.",
+                "Admin login", JOptionPane.INFORMATION_MESSAGE));
+
+        box.add(login); box.add(Box.createVerticalStrut(10));
+        box.add(register); box.add(Box.createVerticalStrut(8));
+        box.add(adminInfo);
+        outer.add(box);
+        return outer;
+    }
+
+    private void showRegistrationDialog() {
+        JTextField fullName = new JTextField();
+        JTextField username = new JTextField();
+        JPasswordField pass = new JPasswordField();
+        JPasswordField confirm = new JPasswordField();
+        Object[] fields = {
+                "Full name:", fullName,
+                "Create username:", username,
+                "Password (at least 6 characters):", pass,
+                "Confirm password:", confirm
+        };
+        int result = JOptionPane.showConfirmDialog(this, fields, "Student Registration",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (result != JOptionPane.OK_OPTION) return;
+
+        String name = fullName.getText().trim();
+        String user = username.getText().trim();
+        char[] p = pass.getPassword();
+        char[] cp = confirm.getPassword();
+
+        if (name.isEmpty() || user.isEmpty()) {
+            message("Name and username cannot be empty."); return;
+        }
+        if (!user.matches("[A-Za-z0-9_.-]{3,30}")) {
+            message("Username must be 3-30 characters and may contain letters, numbers, ., _ or -.");
+            return;
+        }
+        if (findStudent(user) != null || user.equalsIgnoreCase("admin")) {
+            message("That username is already taken."); return;
+        }
+        if (p.length < 6) {
+            message("Password must contain at least 6 characters."); return;
+        }
+        if (!Arrays.equals(p, cp)) {
+            message("Passwords do not match."); return;
+        }
+
+        String salt = makeSalt();
+        String hash = hashPassword(p, salt);
+        students.add(new Student(user, name, hash, salt));
+        addActivity("Student account created: " + user);
+        saveData();
+        Arrays.fill(p, '\0'); Arrays.fill(cp, '\0');
+        message("Account created successfully. You can now log in.");
+    }
+
+    private void showAdminDashboard() {
+        JPanel panel = dashboardBase("Administrator Dashboard", "Logged in as admin");
+        JPanel grid = new JPanel(new GridLayout(0, 3, 12, 12));
+        grid.setBorder(BorderFactory.createEmptyBorder(10, 18, 18, 18));
+        addDashButton(grid, "Add Book", this::addBook);
+        addDashButton(grid, "Delete Book", this::deleteBook);
+        addDashButton(grid, "Update Book", this::updateBook);
+        addDashButton(grid, "View / Search Stock", this::viewBooks);
+        addDashButton(grid, "Registered Students", this::viewStudents);
+        addDashButton(grid, "All Issue Records", this::viewAllLoans);
+        addDashButton(grid, "Outstanding Fines", this::viewAllFines);
+        addDashButton(grid, "Activity Log", this::viewActivity);
+        addDashButton(grid, "Save Data", () -> { saveData(); message("Data saved."); });
+        addDashButton(grid, "Logout", this::logout);
+        panel.add(grid, BorderLayout.CENTER);
+        root.add(panel, "admin");
+        showCard("admin");
+    }
+
+    private void showStudentDashboard() {
+        JPanel panel = dashboardBase("Student Dashboard", "Welcome, " + loggedInStudent.fullName
+                + "  |  Username: " + loggedInStudent.username);
+        JPanel grid = new JPanel(new GridLayout(0, 2, 12, 12));
+        grid.setBorder(BorderFactory.createEmptyBorder(12, 35, 30, 35));
+        addDashButton(grid, "Browse / Search Books", this::viewBooks);
+        addDashButton(grid, "Issue a Book", this::issueBook);
+        addDashButton(grid, "Return a Book", this::returnBook);
+        addDashButton(grid, "My Issued Books", this::viewMyLoans);
+        addDashButton(grid, "Check / Pay Fine", this::studentFines);
+        addDashButton(grid, "Logout", this::logout);
+        panel.add(grid, BorderLayout.CENTER);
+        root.add(panel, "student");
+        showCard("student");
+    }
+
+    private JPanel dashboardBase(String titleText, String subtitleText) {
+        JPanel panel = new JPanel(new BorderLayout(10, 10));
+        JLabel title = new JLabel(titleText, SwingConstants.CENTER);
+        title.setFont(new Font("Arial", Font.BOLD, 26));
+        title.setBorder(BorderFactory.createEmptyBorder(20, 10, 8, 10));
+        JLabel subtitle = new JLabel(subtitleText, SwingConstants.CENTER);
+        subtitle.setForeground(new Color(65, 85, 110));
+        JPanel top = new JPanel(new BorderLayout());
+        top.add(title, BorderLayout.CENTER);
+        top.add(subtitle, BorderLayout.SOUTH);
+        panel.add(top, BorderLayout.NORTH);
+        return panel;
+    }
+
+    private void addDashButton(JPanel panel, String text, final Runnable action) {
+        JButton b = new JButton(text);
+        b.setFont(new Font("Arial", Font.PLAIN, 15));
+        b.setFocusPainted(false);
+        b.setPreferredSize(new Dimension(190, 58));
+        b.addActionListener(e -> action.run());
+        panel.add(b);
+    }
+
+    private void addBook() {
+        JTextField id = new JTextField(), title = new JTextField(), author = new JTextField();
+        JTextField stock = new JTextField(), location = new JTextField();
+        Object[] fields = {"Book ID (number):", id, "Title:", title, "Author:", author,
+                "Total stock:", stock, "Shelf / floor location:", location};
+        if (JOptionPane.showConfirmDialog(this, fields, "Add Book",
+                JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
+        try {
+            int bookId = Integer.parseInt(id.getText().trim());
+            int qty = Integer.parseInt(stock.getText().trim());
+            if (bookId < 1 || qty < 1 || title.getText().trim().isEmpty()
+                    || author.getText().trim().isEmpty() || location.getText().trim().isEmpty()) {
+                message("Enter a positive ID, positive stock, and fill every field."); return;
+            }
+            if (findBook(bookId) != null) { message("Book ID already exists."); return; }
+            books.add(new Book(bookId, title.getText().trim(), author.getText().trim(),
+                    qty, location.getText().trim()));
+            addActivity("Admin added book ID " + bookId);
+            saveData(); message("Book added successfully.");
+        } catch (NumberFormatException ex) { message("Book ID and stock must be whole numbers."); }
+    }
+
+    private void deleteBook() {
+        int id = askInt("Enter book ID to delete:");
+        if (id < 0) return;
+        Book b = findBook(id);
+        if (b == null) { message("Book not found."); return; }
+        if (activeCount(id) > 0) {
+            message("Cannot delete: this book currently has issued copies. Return them first."); return;
+        }
+        int confirm = JOptionPane.showConfirmDialog(this,
+                "Delete \"" + b.title + "\"?", "Confirm deletion", JOptionPane.YES_NO_OPTION);
+        if (confirm == JOptionPane.YES_OPTION) {
+            books.remove(b); addActivity("Admin deleted book ID " + id); saveData();
+            message("Book deleted.");
+        }
+    }
+
+    private void updateBook() {
+        int id = askInt("Enter book ID to update:");
+        if (id < 0) return;
+        Book b = findBook(id);
+        if (b == null) { message("Book not found."); return; }
+
+        JTextField title = new JTextField(b.title);
+        JTextField author = new JTextField(b.author);
+        JTextField stock = new JTextField(String.valueOf(b.stock));
+        JTextField location = new JTextField(b.location);
+        Object[] fields = {"Title:", title, "Author:", author, "Total stock:", stock,
+                "Location:", location, "Note: stock cannot be lower than currently issued copies."};
+        if (JOptionPane.showConfirmDialog(this, fields, "Update Book",
+                JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
+        try {
+            int qty = Integer.parseInt(stock.getText().trim());
+            if (qty < activeCount(id) || qty < 1 || title.getText().trim().isEmpty()
+                    || author.getText().trim().isEmpty() || location.getText().trim().isEmpty()) {
+                message("Invalid details or stock is below the number of issued copies."); return;
+            }
+            b.title = title.getText().trim(); b.author = author.getText().trim();
+            b.stock = qty; b.location = location.getText().trim();
+            addActivity("Admin updated book ID " + id); saveData(); message("Book updated.");
+        } catch (NumberFormatException ex) { message("Stock must be a whole number."); }
+    }
+
+    private void viewBooks() {
+        String q = JOptionPane.showInputDialog(this,
+                "Search by title, author, ID, or location (leave blank for all):");
+        if (q == null) return;
+        q = q.trim().toLowerCase(Locale.ROOT);
+        DefaultTableModel model = tableModel(new String[]{"ID", "Title", "Author", "Total Stock",
+                "Available", "Location"});
+        for (Book b : books) {
+            String haystack = (b.id + " " + b.title + " " + b.author + " " + b.location)
+                    .toLowerCase(Locale.ROOT);
+            if (haystack.contains(q)) model.addRow(new Object[]{b.id, b.title, b.author,
+                    b.stock, b.stock - activeCount(b.id), b.location});
+        }
+        showTable("Book Availability and Location", model);
+    }
+
+    private void viewStudents() {
+        DefaultTableModel model = tableModel(new String[]{"Username", "Full Name", "Active Loans", "Outstanding Fine"});
+        for (Student s : students) {
+            model.addRow(new Object[]{s.username, s.fullName, activeLoansFor(s.username),
+                    money(outstandingFor(s.username))});
+        }
+        showTable("Registered Students", model);
+    }
+
+    private void issueBook() {
+        int id = askInt("Enter book ID:");
+        if (id < 0) return;
+        Book b = findBook(id);
+        if (b == null) { message("Book not found."); return; }
+        if (b.stock - activeCount(id) <= 0) {
+            message("No copies available. Location: " + b.location); return;
+        }
+
+        String user;
+        if (adminLoggedIn) {
+            user = askRequired("Enter the registered student's username:");
+            if (user == null) return;
+            if (findStudent(user) == null) { message("Student account not found."); return; }
+        } else {
+            user = loggedInStudent.username;
+        }
+
+        if (activeLoansFor(user) >= 5) {
+            message("A student can have at most 5 books issued at a time."); return;
+        }
+        for (Loan l : loans) {
+            if (l.bookId == id && l.username.equalsIgnoreCase(user) && l.returnDate == null) {
+                message("This student already has this book issued."); return;
+            }
+        }
+        Loan loan = new Loan(id, user);
+        loans.add(loan);
+        addActivity("Book " + id + " issued to " + user);
+        saveData();
+        message("Book issued successfully!\nTitle: " + b.title + "\nLocation: " + b.location
+                + "\nIssue date: " + loan.issueDate + "\nDue date: " + loan.dueDate);
+    }
+
+    private void returnBook() {
+        String user;
+        if (adminLoggedIn) {
+            user = askRequired("Enter student's username:");
+            if (user == null) return;
+        } else user = loggedInStudent.username;
+
+        ArrayList<Loan> active = new ArrayList<Loan>();
+        for (Loan l : loans)
+            if (l.username.equalsIgnoreCase(user) && l.returnDate == null) active.add(l);
+        if (active.isEmpty()) { message("No books currently issued to " + user + "."); return; }
+
+        String[] options = new String[active.size()];
+        for (int i = 0; i < active.size(); i++) {
+            Loan l = active.get(i); Book b = findBook(l.bookId);
+            options[i] = "Book ID " + l.bookId + " - " + (b == null ? "Unknown" : b.title)
+                    + " (due " + l.dueDate + ")";
+        }
+        String chosen = (String) JOptionPane.showInputDialog(this, "Select book to return:",
+                "Return Book", JOptionPane.QUESTION_MESSAGE, null, options, options[0]);
+        if (chosen == null) return;
+        int index = Arrays.asList(options).indexOf(chosen);
+        Loan loan = active.get(index);
+        loan.returnDate = LocalDate.now();
+        double fine = totalFine(loan);
+        addActivity("Book " + loan.bookId + " returned by " + user);
+        saveData();
+        message("Book returned successfully.\nReturn date: " + loan.returnDate
+                + "\nFine for this loan: " + money(fine)
+                + "\nOutstanding for this loan: " + money(outstanding(loan))
+                + (outstanding(loan) > 0 ? "\nUse Check / Pay Fine to record payment." : ""));
+    }
+
+    private void viewMyLoans() {
+        DefaultTableModel model = tableModel(new String[]{"Book ID", "Title", "Issue Date",
+                "Due Date", "Return Date", "Status", "Fine Due"});
+        for (Loan l : loans) {
+            if (!l.username.equalsIgnoreCase(loggedInStudent.username)) continue;
+            Book b = findBook(l.bookId);
+            model.addRow(new Object[]{l.bookId, b == null ? "Unknown" : b.title,
+                    l.issueDate, l.dueDate, l.returnDate == null ? "-" : l.returnDate,
+                    l.returnDate == null ? "Issued" : "Returned", money(outstanding(l))});
+        }
+        showTable("My Borrowing History", model);
+    }
+
+    private void studentFines() {
+        String user;
+        if (adminLoggedIn) {
+            user = askRequired("Enter student's username:");
+            if (user == null) return;
+        } else user = loggedInStudent.username;
+
+        StringBuilder text = new StringBuilder();
+        double total = 0;
+        for (Loan l : loans) {
+            if (!l.username.equalsIgnoreCase(user)) continue;
+            double due = outstanding(l);
+            if (totalFine(l) > 0 || due > 0) {
+                Book b = findBook(l.bookId);
+                text.append("Book: ").append(b == null ? l.bookId : b.title)
+                        .append("\nDue date: ").append(l.dueDate)
+                        .append("\nReturned: ").append(l.returnDate == null ? "No" : l.returnDate)
+                        .append("\nTotal fine: ").append(money(totalFine(l)))
+                        .append("\nPaid: ").append(money(l.finePaid))
+                        .append("\nOutstanding: ").append(money(due))
+                        .append("\n--------------------------\n");
+                total += due;
+            }
+        }
+        if (text.length() == 0) text.append("No fines found.");
+        else text.append("\nTotal outstanding: ").append(money(total));
+        JOptionPane.showMessageDialog(this, new JScrollPane(textArea(text.toString())),
+                "Fine Details for " + user, JOptionPane.INFORMATION_MESSAGE);
+
+        if (total > 0 && !adminLoggedIn) {
+            int pay = JOptionPane.showConfirmDialog(this,
+                    "Outstanding fine: " + money(total) + "\nRecord a fine payment now?",
+                    "Pay Fine", JOptionPane.YES_NO_OPTION);
+            if (pay == JOptionPane.YES_OPTION) payFineFor(user);
+        } else if (total > 0 && adminLoggedIn) {
+            int pay = JOptionPane.showConfirmDialog(this,
+                    "Outstanding fine: " + money(total) + "\nRecord a payment for this student?",
+                    "Record Fine Payment", JOptionPane.YES_NO_OPTION);
+            if (pay == JOptionPane.YES_OPTION) payFineFor(user);
+        }
+    }
+
+    private void payFineFor(String user) {
+        double total = outstandingFor(user);
+        if (total <= 0) { message("No outstanding fine."); return; }
+        String input = askRequired("Outstanding: " + money(total) + "\nEnter amount paid (Rs.):");
+        if (input == null) return;
+        double amount;
+        try { amount = Double.parseDouble(input); }
+        catch (NumberFormatException e) { message("Enter a valid amount."); return; }
+        if (Double.isNaN(amount) || Double.isInfinite(amount) || amount <= 0 || amount > total + 0.00001) {
+            message("Payment must be positive and cannot exceed " + money(total)); return;
+        }
+        double original = amount;
+        for (Loan l : loans) {
+            if (!l.username.equalsIgnoreCase(user)) continue;
+            double due = outstanding(l);
+            double part = Math.min(due, amount);
+            l.finePaid += part;
+            amount -= part;
+            if (amount < 0.00001) break;
+        }
+        addActivity("Fine payment " + money(original) + " recorded for " + user);
+        saveData();
+        message("Payment recorded locally: " + money(original)
+                + "\nRemaining fine: " + money(outstandingFor(user))
+                + "\nNote: this does not transfer real money.");
+    }
+
+    private void viewAllLoans() {
+        DefaultTableModel model = tableModel(new String[]{"Book ID", "Title", "Username",
+                "Issue Date", "Due Date", "Return Date", "Status", "Outstanding Fine"});
+        for (Loan l : loans) {
+            Book b = findBook(l.bookId);
+            model.addRow(new Object[]{l.bookId, b == null ? "Unknown" : b.title, l.username,
+                    l.issueDate, l.dueDate, l.returnDate == null ? "-" : l.returnDate,
+                    l.returnDate == null ? "Issued" : "Returned", money(outstanding(l))});
+        }
+        showTable("All Issue / Return Records", model);
+    }
+
+    private void viewAllFines() {
+        DefaultTableModel model = tableModel(new String[]{"Username", "Book ID", "Book", "Due Date",
+                "Total Fine", "Paid", "Outstanding"});
+        for (Loan l : loans) {
+            if (totalFine(l) <= 0 && outstanding(l) <= 0) continue;
+            Book b = findBook(l.bookId);
+            model.addRow(new Object[]{l.username, l.bookId, b == null ? "Unknown" : b.title,
+                    l.dueDate, money(totalFine(l)), money(l.finePaid), money(outstanding(l))});
+        }
+        showTable("Fine Report", model);
+    }
+
+    private void viewActivity() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = activity.size() - 1; i >= 0; i--) sb.append(activity.get(i)).append("\n");
+        if (sb.length() == 0) sb.append("No activity recorded yet.");
+        JOptionPane.showMessageDialog(this, new JScrollPane(textArea(sb.toString())),
+                "Library Activity Log", JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    private int activeCount(int bookId) {
+        int n = 0;
+        for (Loan l : loans) if (l.bookId == bookId && l.returnDate == null) n++;
+        return n;
+    }
+
+    private int activeLoansFor(String user) {
+        int n = 0;
+        for (Loan l : loans) if (l.username.equalsIgnoreCase(user) && l.returnDate == null) n++;
+        return n;
+    }
+
+    private double totalFine(Loan l) {
+        LocalDate end = l.returnDate == null ? LocalDate.now() : l.returnDate;
+        long days = Math.max(0, ChronoUnit.DAYS.between(l.dueDate, end));
+        return days * FINE_PER_DAY;
+    }
+
+    private double outstanding(Loan l) { return Math.max(0, totalFine(l) - l.finePaid); }
+
+    private double outstandingFor(String user) {
+        double total = 0;
+        for (Loan l : loans) if (l.username.equalsIgnoreCase(user)) total += outstanding(l);
+        return total;
+    }
+
+    private Book findBook(int id) {
+        for (Book b : books) if (b.id == id) return b;
+        return null;
+    }
+
+    private Student findStudent(String username) {
+        for (Student s : students) if (s.username.equalsIgnoreCase(username)) return s;
+        return null;
+    }
+
+    private DefaultTableModel tableModel(String[] columns) {
+        return new DefaultTableModel(columns, 0) {
+            public boolean isCellEditable(int row, int column) { return false; }
+        };
+    }
+
+    private void showTable(String title, DefaultTableModel model) {
+        JTable table = new JTable(model);
+        table.setAutoCreateRowSorter(true);
+        table.setFillsViewportHeight(true);
+        table.setRowHeight(24);
+        JScrollPane pane = new JScrollPane(table);
+        pane.setPreferredSize(new Dimension(850, 380));
+        JOptionPane.showMessageDialog(this, pane, title, JOptionPane.PLAIN_MESSAGE);
+    }
+
+    private JTextArea textArea(String text) {
+        JTextArea area = new JTextArea(text, 18, 48);
+        area.setEditable(false);
+        area.setCaretPosition(0);
+        return area;
+    }
+
+    private int askInt(String prompt) {
+        String s = JOptionPane.showInputDialog(this, prompt);
+        if (s == null) return -1;
+        try {
+            int n = Integer.parseInt(s.trim());
+            if (n < 1) { message("Enter a positive number."); return -1; }
+            return n;
+        } catch (NumberFormatException e) { message("Enter a valid whole number."); return -1; }
+    }
+
+    private String askRequired(String prompt) {
+        String s = JOptionPane.showInputDialog(this, prompt);
+        if (s == null) return null;
+        if (s.trim().isEmpty()) { message("This field cannot be empty."); return null; }
+        return s.trim();
+    }
+
+    private void logout() {
+        loggedInStudent = null;
+        adminLoggedIn = false;
+        showCard("login");
+    }
+
+    private void showCard(String name) { cardLayout.show(root, name); }
+
+    private void message(String s) {
+        JOptionPane.showMessageDialog(this, s, "Library Management System",
+                JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    private void styleField(JComponent field) {
+        field.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
+        field.setPreferredSize(new Dimension(300, 34));
+    }
+
+    private void styleButton(JButton b) {
+        b.setFont(new Font("Arial", Font.BOLD, 14));
+        b.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
+        b.setPreferredSize(new Dimension(300, 38));
+    }
+
+    private String makeSalt() {
+        byte[] salt = new byte[16];
+        new SecureRandom().nextBytes(salt);
+        return Base64.getEncoder().encodeToString(salt);
+    }
+
+    private String hashPassword(char[] password, String saltText) {
+        try {
+            byte[] salt = Base64.getDecoder().decode(saltText);
+            KeySpec spec = new PBEKeySpec(password, salt, 65536, 256);
+            byte[] hash = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                    .generateSecret(spec).getEncoded();
+            return Base64.getEncoder().encodeToString(hash);
+        } catch (Exception e) {
+            throw new IllegalStateException("Password hashing is unavailable.", e);
+        }
+    }
+
+    private boolean verifyPassword(char[] password, String salt, String expectedHash) {
+        try {
+            byte[] actual = Base64.getDecoder().decode(hashPassword(password, salt));
+            byte[] expected = Base64.getDecoder().decode(expectedHash);
+            return java.security.MessageDigest.isEqual(actual, expected);
+        } catch (Exception e) { return false; }
+    }
+
+    private void addActivity(String event) {
+        activity.add(LocalDate.now() + " | " + event);
+        if (activity.size() > 500) activity.remove(0);
+    }
+
+    private String money(double value) { return String.format(Locale.US, "Rs. %.2f", value); }
+
+    private void saveData() {
+        try (ObjectOutputStream out = new ObjectOutputStream(new FileOutputStream(DATA_FILE))) {
+            out.writeObject(books);
+            out.writeObject(students);
+            out.writeObject(loans);
+            out.writeObject(activity);
+        } catch (IOException e) {
+            JOptionPane.showMessageDialog(this, "Could not save data: " + e.getMessage(),
+                    "Storage error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void loadData() {
+        File file = new File(DATA_FILE);
+        if (!file.exists()) return;
+        try (ObjectInputStream in = new ObjectInputStream(new FileInputStream(file))) {
+            books = (ArrayList<Book>) in.readObject();
+            students = (ArrayList<Student>) in.readObject();
+            loans = (ArrayList<Loan>) in.readObject();
+            activity = (ArrayList<String>) in.readObject();
+        } catch (Exception e) {
+            JOptionPane.showMessageDialog(null,
+                    "Could not read library_data.dat. Do not delete it unless you want to reset data.\n"
+                            + e.getMessage(), "Storage error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(new Runnable() {
+            public void run() { new LibraryManagementSystem(); }
+        });
+    }
+}
